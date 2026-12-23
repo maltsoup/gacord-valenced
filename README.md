@@ -16,7 +16,7 @@ adb install gacord-valenced.apk
 - Signed with a local test key (`CN=Gacord Valenced, O=Local, C=US`, EC P-256), which differs from the official Gacord signature. Uninstall the original Gacord before installing, or use `./retarget-valenced.py ... --valenced-branding` to build the side-by-side `app.valenced` variant.
 - `arm64-v8a` only (same as original Gacord). Reseam raises `minSdk` from 24 to 28 and leaves `targetSdk` 36.
 
-> **Runtime status:** built and statically verified, but **not launched on a device/emulator** (no arm64 device or KVM here). See [Caveats](#caveats).
+> **Runtime status:** the previous build was launched successfully on a Gacord device (reached the Discord Welcome screen) and exposed a startup theme-stub repository error. This build patches that repo seeding/refresh path; it is statically verified but not yet re-tested on a device. See [Caveats](#caveats).
 
 ## Files
 
@@ -27,7 +27,8 @@ adb install gacord-valenced.apk
 | `retarget-valenced.py` | End-to-end retargeting script for Gacord-like rehosts |
 | `retargeted/gacord-valenced.reseam` | Valenced bundle retargeted to `com.gacord` / `359.20 - Stable` |
 | `retargeted/valenced-loader-1.4.3-gacord.apk` | Patched Valenced loader embedded in `gacord-valenced.apk` |
-| `vendor/` | Official Valenced 1.4.3 bundle/loader, Reseam CLI, baksmali/smali, local signing keys |
+| `vendor/valenced-1.4.3-patched.bundle` | Official 1.4.3 Hermes bundle rebuilt with the startup repo-seeding fix |
+| `vendor/` | Official Valenced 1.4.3 bundle/loader, patched bundle asset, Reseam CLI, baksmali/smali, local signing keys |
 
 ## What was changed
 
@@ -43,7 +44,13 @@ adb install gacord-valenced.apk
    - Added a one-time guard (`ValencedScriptLoaderKt.valencedScriptsLoaded`) around the Valenced script injector: Gacord calls `loadScriptFromAssets` twice before its main bundle (`assets/gacord/payload.js`, then `assets/index.android.bundle`), which would otherwise inject `assets/valenced.bundle` twice.
    - Rebuilt `classes.dex` with baksmali/smali, repacked the loader APK, zipaligned and signed it with the local key.
 
-3. **Reseam patch**
+3. **Fix startup repo seeding (bundle patch)**
+   - Rebuilt the official 1.4.3 bundle from the exact release commit (`1919252`); before patching, the rebuild reproduced the official `assets/valenced.bundle` byte-for-byte.
+   - `valenced.settings.themes` on startup called `updatePlugins` before the default official repository (`https://community.valenced.app/index.json`) existed or had a cached index, producing `Plugin '...' is not available from any repository`.
+   - Patched the theme stub to ensure the default repo is configured, refresh its index on failure, and retry updates; patched `settings.plugins` repo restore to persist `defaultRepoRestored` and refresh immediately.
+   - The bundle manifest is unchanged; the patched bundle (`vendor/valenced-1.4.3-patched.bundle`) is embedded into the loader APK by `retarget-valenced.py` (`--bundle-asset`).
+
+4. **Reseam patch**
    - `--preset none --enable valenced/app.valenced.patches.discord.valenced` applies only the `valenced` patch.
    - `valenced` loads `retargeted/valenced-loader-1.4.3-gacord.apk` as the Xposed module.
    - Result: package `com.gacord`, label `Gacord`, original Gacord icon, resources package `com.gacord`, LSPatch metaloader in front of `com.discord.phoenix_launch.FatClientComponentFactory`.
@@ -102,7 +109,7 @@ For the side-by-side Valenced-branded variant, replace `--preset none --enable .
 
 ## Caveats
 
-- **Untested at runtime.** No device/emulator was available. The APK is structurally valid and should install, but if it crashes or shows a blank/error screen, that is the likely place to iterate.
+- **Partially runtime-tested.** The previous build launched to Discord's Welcome screen on a Gacord device, which revealed the theme-stub repository error fixed in this build. The new APK is structurally verified; if anything still fails, check logcat first.
 - **Same package as original Gacord:** `com.gacord`, different signing key. Uninstall the original Gacord first; otherwise installation fails with a signature mismatch.
 - **Version drift:** Valenced 1.4.3 (latest official release) targets Discord `358.15 - Stable`, while Gacord is `359.20 - Stable`. Valenced mostly finds modules by properties/functions rather than fixed IDs, and both bundles are Hermes v98, but some Valenced patches/plugins may not match 359.20. If a newer Valenced release targets 359.20+, swap the two files in `vendor/` (`valenced-loader-<ver>.apk`, `valenced-<ver>.reseam`) and rerun the script — check that the loader smali anchors still match.
 - **Valenced Manager is not modified.** Valenced Manager itself only handles official Discord installs (`com.discord`); this is a standalone retargeting/Reseam workflow, not a Manager fork for importing local APKs.
