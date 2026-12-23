@@ -9,6 +9,10 @@ What it does:
      one-time guard around the Valenced script injector, rebuilds and signs it.
   4. Runs Reseam `patch` on the original APK with the retargeted bundle/loader.
 
+By default only the `valenced` patch is applied, so the APK keeps Gacord's
+original package name, launcher label and icon. Pass --valenced-branding to
+instead build the side-by-side app.valenced / Valenced-branded APK.
+
 Requires: Python 3.9+, Java (for baksmali/smali), Android build-tools
 (aapt, zipalign, apksigner). Paths to build-tools are auto-detected.
 """
@@ -236,7 +240,8 @@ def patch_loader_smali(smali_dir: Path, target_pkg: str) -> None:
 
 def build_loader(loader_src: Path, loader_out: Path, target_pkg: str, work: Path,
                  baksmali: Path, smali: Path, zipalign: str, apksigner: str,
-                 keystore: Path, keystore_password: str) -> None:
+                 keystore: Path, keystore_password: str,
+                 bundle_asset: Path | None = None) -> None:
     loader_work = work / "loader"
     loader_work.mkdir(parents=True, exist_ok=True)
     with zipfile.ZipFile(loader_src) as z:
@@ -250,9 +255,15 @@ def build_loader(loader_src: Path, loader_out: Path, target_pkg: str, work: Path
     run(["java", "-jar", smali, "a", smali_dir, "-o", new_dex])
 
     unsigned = loader_work / "loader-unsigned.apk"
+    bundle_bytes = bundle_asset.read_bytes() if bundle_asset else None
     with zipfile.ZipFile(loader_src) as zin, zipfile.ZipFile(unsigned, "w") as zout:
         for item in zin.infolist():
-            data = new_dex.read_bytes() if item.filename == "classes.dex" else zin.read(item.filename)
+            if item.filename == "classes.dex":
+                data = new_dex.read_bytes()
+            elif item.filename == "assets/valenced.bundle" and bundle_bytes is not None:
+                data = bundle_bytes
+            else:
+                data = zin.read(item.filename)
             zi = zipfile.ZipInfo(item.filename, date_time=item.date_time)
             zi.compress_type = item.compress_type
             zi.external_attr = item.external_attr
@@ -280,6 +291,7 @@ def main() -> int:
     parser.add_argument("--version", help="Target versionName, e.g. '359.20 - Stable' (default: read from APK)")
     parser.add_argument("--resources-package", help="Resource package the loader should target (default: detected)")
     parser.add_argument("--loader", type=Path, default=VENDOR / "valenced-loader-1.4.3.apk")
+    parser.add_argument("--bundle-asset", type=Path, default=VENDOR / "valenced-1.4.3-patched.bundle", help="Valenced bundle asset to embed in the loader APK")
     parser.add_argument("--bundle", type=Path, default=VENDOR / "valenced-1.4.3.reseam")
     parser.add_argument("--bundle-key", type=Path, default=VENDOR / "bundle.key")
     parser.add_argument("--reseam", type=Path, default=VENDOR / "reseam")
@@ -287,7 +299,7 @@ def main() -> int:
     parser.add_argument("--smali", type=Path, default=VENDOR / "smali.jar")
     parser.add_argument("--keystore", type=Path, default=VENDOR / "gacord-signing.p12")
     parser.add_argument("--keystore-password", default="gacord123")
-    parser.add_argument("--in-place", action="store_true", help="Keep original package name instead of side-by-side app.valenced")
+    parser.add_argument("--valenced-branding", action="store_true", help="Apply the side-by-side Valenced branding (app.valenced / Valenced / Valenced icon) instead of keeping Gacord's identity")
     parser.add_argument("--work-dir", type=Path, help="Keep intermediate files in this directory")
     args = parser.parse_args()
 
@@ -295,8 +307,9 @@ def main() -> int:
     if not apk.is_file():
         sys.exit(f"error: APK not found: {apk}")
     for p, label in [
-        (args.loader, "--loader"), (args.bundle, "--bundle"), (args.bundle_key, "--bundle-key"),
-        (args.reseam, "--reseam"), (args.baksmali, "--baksmali"), (args.smali, "--smali"),
+        (args.loader, "--loader"), (args.bundle_asset, "--bundle-asset"), (args.bundle, "--bundle"),
+        (args.bundle_key, "--bundle-key"), (args.reseam, "--reseam"),
+        (args.baksmali, "--baksmali"), (args.smali, "--smali"),
         (args.keystore, "--keystore"),
     ]:
         if not p.is_file():
@@ -347,6 +360,7 @@ def main() -> int:
             args.loader.resolve(), loader_out, resources_pkg, work,
             args.baksmali.resolve(), args.smali.resolve(), zipalign, apksigner,
             args.keystore.resolve(), args.keystore_password,
+            args.bundle_asset.resolve(),
         )
         log(f"retargeted loader: {loader_out}")
 
@@ -359,15 +373,10 @@ def main() -> int:
             "--keystore-password", args.keystore_password,
             "--output", str(out),
         ]
-        if args.in_place:
-            cmd += [
-                "--preset", "none",
-                "--enable", PATCH_PREFIX + "changeAppName",
-                "--enable", PATCH_PREFIX + "valencedIcon",
-                "--enable", PATCH_VALENCED,
-            ]
-        else:
+        if args.valenced_branding:
             cmd += ["--preset", "recommended"]
+        else:
+            cmd += ["--preset", "none", "--enable", PATCH_VALENCED]
         run(cmd)
         if not out.is_file():
             sys.exit(f"error: expected output not produced: {out}")
