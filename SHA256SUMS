@@ -1,1 +1,13 @@
-b42b1ec9649146c70c1407eb2b73777d5e5ddacd68f34e3815a18c0497b0f86f  gacord-valenced.apk
+4d1cdf02d4840919318d7583f324a88cc3bac4c5651c6d53d00d9d66fbad8705  ./gacord-valenced.apk
+8e62d6c35dea0c169e5c2595e78b521f86cb4c7160171ae633b130dfd6712208  ./README.md
+b7a7a32ec1e497e21c61d8c49014371d44924edbe8820cbbde3e7322c9954f65  ./retargeted/gacord-valenced.reseam
+75c15c6542224735f5ab3ff2c8363901714fc03e4d3a021c74865721836bf154  ./retargeted/valenced-loader-1.4.3-gacord.apk
+f3ff071f25faa7b5bd18b60a4ecd63e2c00c37351e2ed44091889f879e757c1f  ./retarget-valenced.py
+37ae4a41a8886e15c20b8362fa4250f96bbdb55e1a608199ad8b5dff068b588f  ./vendor/baksmali.jar
+0cc67defaad15d0c263f86ed4eb966ae181929e1ae7a7333c4d55bcc922c5d2c  ./vendor/bundle.key
+2af6f3550e5fca1695d85fded5de12d108efafb144f599ae6b6e795fcf907520  ./vendor/gacord-signing.p12
+b109d62044c0353e147fc077bd82301ee71b24cd2f1d444cdf511940db627995  ./vendor/reseam
+32fa0e88a6c397b3922201adf5f3e534fbaed5a663c71d0c558c3ddce0af844a  ./vendor/smali.jar
+f3b4065158fbd460766cbd6d37496b041b6554f69ae7adca5d693d30be303169  ./vendor/valenced-1.4.3-patched.bundle
+a596c671f8d911ef4545e833b9bd732cebdc44095346718870f920ee05aef840  ./vendor/valenced-1.4.3.reseam
+76550dcc1bfbb95a962fd3fe3bc08cf7438fd4a154c353c78b6d3485b4a018b2  ./vendor/valenced-loader-1.4.3.apk
