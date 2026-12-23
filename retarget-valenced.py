@@ -6,7 +6,9 @@ What it does:
   2. Retargets Valenced's discord-patches.jar (DiscordKt.class constants) and
      repacks it into a locally-signed .reseam bundle.
   3. Retargets the Valenced loader APK (TARGET_PACKAGE / FixResources), adds a
-     one-time guard around the Valenced script injector, rebuilds and signs it.
+     one-time guard around the Valenced script injector, embeds the patched
+     bundle and official repo-index snapshot, and seeds the default repository
+     before any JS runs. Rebuilds and signs the loader.
   4. Runs Reseam `patch` on the original APK with the retargeted bundle/loader.
 
 By default only the `valenced` patch is applied, so the APK keeps Gacord's
@@ -237,11 +239,30 @@ def patch_loader_smali(smali_dir: Path, target_pkg: str) -> None:
         text = text.replace(method_anchor, guard)
         script_loader.write_text(text, encoding="utf-8")
 
+    # Seed the official community repo and its index cache before any JS runs,
+    # so the theme-stub installer can resolve plugins even if refresh is slow/fails.
+    repo_methods = root / "tweaks" / "plugins" / "repos" / "RepoMethodsKt.smali"
+    text = repo_methods.read_text(encoding="utf-8")
+    if "DefaultRepoSeedKt" not in text:
+        anchor = """    invoke-virtual {v1, v0}, Lapp/valenced/plugins/repos/SourcesStore;->ensureLoaded(Lapp/valenced/plugins/PluginPaths;)Ljava/util/Map;
+
+    .line 50"""
+        replacement = """    invoke-virtual {v1, v0}, Lapp/valenced/plugins/repos/SourcesStore;->ensureLoaded(Lapp/valenced/plugins/PluginPaths;)Ljava/util/Map;
+
+    invoke-static {p0}, Lapp/valenced/xposed/tweaks/plugins/repos/DefaultRepoSeedKt;->seed(Lapp/valenced/xposed/Tweak;)V
+
+    .line 50"""
+        if text.count(anchor) != 1:
+            raise RuntimeError("could not find RepoMethodsKt ensureLoaded anchor")
+        text = text.replace(anchor, replacement)
+        repo_methods.write_text(text, encoding="utf-8")
+
 
 def build_loader(loader_src: Path, loader_out: Path, target_pkg: str, work: Path,
                  baksmali: Path, smali: Path, zipalign: str, apksigner: str,
                  keystore: Path, keystore_password: str,
-                 bundle_asset: Path | None = None) -> None:
+                 bundle_asset: Path | None = None,
+                 repo_index_asset: Path | None = None) -> None:
     loader_work = work / "loader"
     loader_work.mkdir(parents=True, exist_ok=True)
     with zipfile.ZipFile(loader_src) as z:
@@ -251,11 +272,17 @@ def build_loader(loader_src: Path, loader_out: Path, target_pkg: str, work: Path
         shutil.rmtree(smali_dir)
     run(["java", "-jar", baksmali, "d", loader_work / "classes.dex", "-o", smali_dir])
     patch_loader_smali(smali_dir, target_pkg)
+    seed_smali = VENDOR / "DefaultRepoSeedKt.smali"
+    if not seed_smali.is_file():
+        raise RuntimeError(f"missing seed smali: {seed_smali}")
+    seed_dir = smali_dir / "app" / "valenced" / "xposed" / "tweaks" / "plugins" / "repos"
+    shutil.copyfile(seed_smali, seed_dir / "DefaultRepoSeedKt.smali")
     new_dex = loader_work / "classes.new.dex"
     run(["java", "-jar", smali, "a", smali_dir, "-o", new_dex])
 
     unsigned = loader_work / "loader-unsigned.apk"
     bundle_bytes = bundle_asset.read_bytes() if bundle_asset else None
+    repo_index_bytes = repo_index_asset.read_bytes() if repo_index_asset else None
     with zipfile.ZipFile(loader_src) as zin, zipfile.ZipFile(unsigned, "w") as zout:
         for item in zin.infolist():
             if item.filename == "classes.dex":
@@ -268,6 +295,10 @@ def build_loader(loader_src: Path, loader_out: Path, target_pkg: str, work: Path
             zi.compress_type = item.compress_type
             zi.external_attr = item.external_attr
             zout.writestr(zi, data)
+        if repo_index_bytes is not None:
+            zi = zipfile.ZipInfo("assets/default-repo-index.json", date_time=(2026, 1, 1, 0, 0, 0))
+            zi.compress_type = zipfile.ZIP_DEFLATED
+            zout.writestr(zi, repo_index_bytes)
     aligned = loader_work / "loader-aligned.apk"
     run([zipalign, "-f", "-p", "4", unsigned, aligned])
     run([
@@ -292,6 +323,7 @@ def main() -> int:
     parser.add_argument("--resources-package", help="Resource package the loader should target (default: detected)")
     parser.add_argument("--loader", type=Path, default=VENDOR / "valenced-loader-1.4.3.apk")
     parser.add_argument("--bundle-asset", type=Path, default=VENDOR / "valenced-1.4.3-patched.bundle", help="Valenced bundle asset to embed in the loader APK")
+    parser.add_argument("--repo-index", type=Path, default=VENDOR / "community-index.json", help="Official repo index snapshot seeded into the loader cache on first boot")
     parser.add_argument("--bundle", type=Path, default=VENDOR / "valenced-1.4.3.reseam")
     parser.add_argument("--bundle-key", type=Path, default=VENDOR / "bundle.key")
     parser.add_argument("--reseam", type=Path, default=VENDOR / "reseam")
@@ -307,7 +339,8 @@ def main() -> int:
     if not apk.is_file():
         sys.exit(f"error: APK not found: {apk}")
     for p, label in [
-        (args.loader, "--loader"), (args.bundle_asset, "--bundle-asset"), (args.bundle, "--bundle"),
+        (args.loader, "--loader"), (args.bundle_asset, "--bundle-asset"), (args.repo_index, "--repo-index"),
+        (args.bundle, "--bundle"),
         (args.bundle_key, "--bundle-key"), (args.reseam, "--reseam"),
         (args.baksmali, "--baksmali"), (args.smali, "--smali"),
         (args.keystore, "--keystore"),
@@ -360,7 +393,7 @@ def main() -> int:
             args.loader.resolve(), loader_out, resources_pkg, work,
             args.baksmali.resolve(), args.smali.resolve(), zipalign, apksigner,
             args.keystore.resolve(), args.keystore_password,
-            args.bundle_asset.resolve(),
+            args.bundle_asset.resolve(), args.repo_index.resolve(),
         )
         log(f"retargeted loader: {loader_out}")
 
