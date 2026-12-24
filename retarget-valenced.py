@@ -258,6 +258,68 @@ def patch_loader_smali(smali_dir: Path, target_pkg: str) -> None:
         repo_methods.write_text(text, encoding="utf-8")
 
 
+def patch_ktor_http_engine(smali_dir: Path) -> None:
+    """Work around Ktor 3.5.1's synthetic-accessor calls on an interface.
+
+    Ktor 3.5.1 exposes ``checkExtensions``, ``executeWithinCallContext`` and
+    ``getClosed`` as private methods on the ``HttpClientEngine`` interface and
+    reaches them through synthetic ``access$*`` interface-static methods. Some
+    ART verifiers reject ``invoke-static`` targeting an interface with
+    ``IncompatibleClassChangeError: Found interface HttpClientEngine, but class
+    was expected`` (KTOR-9637 / KTOR-9357).
+
+    Make the three helpers public interface default methods, call them
+    directly with ``invoke-interface`` from ``install$1`` and the coroutine
+    helpers, and remove the now-unused synthetic accessors. The ``$DefaultImpls``
+    binary-compat shims are not on this path and stay untouched.
+    """
+    engine_dir = smali_dir / "io" / "ktor" / "client" / "engine"
+
+    def edit(name: str, replacements: list[tuple[str, str]], removals: list[str] = ()) -> None:
+        path = engine_dir / name
+        if not path.is_file():
+            raise RuntimeError(f"missing Ktor HTTP engine smali: {path}")
+        text = path.read_text(encoding="utf-8")
+        for old, new in replacements:
+            count = text.count(old)
+            if count != 1:
+                raise RuntimeError(f"unexpected count {count} for {old!r} in {name}")
+            text = text.replace(old, new)
+        for method_prefix in removals:
+            if text.count(method_prefix) != 1:
+                raise RuntimeError(f"unexpected count for {method_prefix!r} in {name}")
+            start = text.index(method_prefix)
+            end = text.index("\n.end method\n", start) + len("\n.end method\n")
+            while end < len(text) and text[end] == "\n":
+                end += 1
+            text = text[:start] + text[end:]
+        path.write_text(text, encoding="utf-8")
+
+    edit("HttpClientEngine.smali", [
+        (".method private checkExtensions(", ".method public checkExtensions("),
+        (".method private executeWithinCallContext(", ".method public executeWithinCallContext("),
+        (".method private getClosed()Z", ".method public getClosed()Z"),
+    ], removals=[
+        ".method public static synthetic access$checkExtensions(",
+        ".method public static synthetic access$executeWithinCallContext(",
+        ".method public static synthetic access$getClosed(",
+    ])
+    edit("HttpClientEngine$install$1.smali", [
+        ("invoke-static {v6, v3}, Lio/ktor/client/engine/HttpClientEngine;->access$checkExtensions(Lio/ktor/client/engine/HttpClientEngine;Lio/ktor/client/request/HttpRequestData;)V",
+         "invoke-interface {v6, v3}, Lio/ktor/client/engine/HttpClientEngine;->checkExtensions(Lio/ktor/client/request/HttpRequestData;)V"),
+        ("invoke-static {v6, v3, v7}, Lio/ktor/client/engine/HttpClientEngine;->access$executeWithinCallContext(Lio/ktor/client/engine/HttpClientEngine;Lio/ktor/client/request/HttpRequestData;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;",
+         "invoke-interface {v6, v3, v7}, Lio/ktor/client/engine/HttpClientEngine;->executeWithinCallContext(Lio/ktor/client/request/HttpRequestData;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;"),
+    ])
+    edit("HttpClientEngine$executeWithinCallContext$1.smali", [
+        ("invoke-static {p1, v0, p0}, Lio/ktor/client/engine/HttpClientEngine;->access$executeWithinCallContext(Lio/ktor/client/engine/HttpClientEngine;Lio/ktor/client/request/HttpRequestData;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;",
+         "invoke-interface {p1, v0, p0}, Lio/ktor/client/engine/HttpClientEngine;->executeWithinCallContext(Lio/ktor/client/request/HttpRequestData;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;"),
+    ])
+    edit("HttpClientEngine$executeWithinCallContext$2.smali", [
+        ("invoke-static {p1}, Lio/ktor/client/engine/HttpClientEngine;->access$getClosed(Lio/ktor/client/engine/HttpClientEngine;)Z",
+         "invoke-interface {p1}, Lio/ktor/client/engine/HttpClientEngine;->getClosed()Z"),
+    ])
+
+
 def build_loader(loader_src: Path, loader_out: Path, target_pkg: str, work: Path,
                  baksmali: Path, smali: Path, zipalign: str, apksigner: str,
                  keystore: Path, keystore_password: str,
@@ -272,13 +334,17 @@ def build_loader(loader_src: Path, loader_out: Path, target_pkg: str, work: Path
         shutil.rmtree(smali_dir)
     run(["java", "-jar", baksmali, "d", loader_work / "classes.dex", "-o", smali_dir])
     patch_loader_smali(smali_dir, target_pkg)
+    patch_ktor_http_engine(smali_dir)
     seed_smali = VENDOR / "DefaultRepoSeedKt.smali"
     if not seed_smali.is_file():
         raise RuntimeError(f"missing seed smali: {seed_smali}")
     seed_dir = smali_dir / "app" / "valenced" / "xposed" / "tweaks" / "plugins" / "repos"
     shutil.copyfile(seed_smali, seed_dir / "DefaultRepoSeedKt.smali")
     new_dex = loader_work / "classes.new.dex"
-    run(["java", "-jar", smali, "a", smali_dir, "-o", new_dex])
+    # The loader's minSdk is 24 (DEX 037). Smali defaults to API 15 (DEX 035),
+    # which makes ART treat Ktor's interface default methods as legacy classes
+    # (IncompatibleClassChangeError: Found interface HttpClientEngine...).
+    run(["java", "-jar", smali, "a", "-a", "24", smali_dir, "-o", new_dex])
 
     unsigned = loader_work / "loader-unsigned.apk"
     bundle_bytes = bundle_asset.read_bytes() if bundle_asset else None
